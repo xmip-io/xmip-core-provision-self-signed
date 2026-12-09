@@ -64,11 +64,12 @@ impl Source for SelfSigned {
             names: order.names,
             public_key_info: &key.public_key_info(),
             not_before: now,
-            not_after: now + provision::lifetime_seconds(self.lifetime),
+            not_after: now.saturating_add(provision::lifetime_seconds(self.lifetime)),
             usage: Usage::Leaf(order.purpose),
         }
         .sign(subject, &key)?;
         let certificate = pem::encode("CERTIFICATE", &der);
+        // The chain and the anchor are one certificate, and each is kept.
         Provisioned::new(certificate.clone(), key.pem(), Some(certificate))
     }
 }

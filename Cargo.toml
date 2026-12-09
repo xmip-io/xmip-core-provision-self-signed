@@ -15,7 +15,6 @@ path = "src/lib.rs"
 # (repository-model.md): the key, the certificate and the trait.
 provision = { workspace = true }
 xcore = { workspace = true }
-zeroize = "1"
 # The certificate written as PEM (codec::pem), the estate's one armor.
 codec = { workspace = true }
 
