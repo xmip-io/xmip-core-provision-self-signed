@@ -85,7 +85,7 @@ mod tests {
     use std::sync::Arc;
 
     use provision::Purpose;
-    use xcore::settings::Given;
+    use xcore::settings::given;
 
     use super::*;
 
@@ -93,23 +93,20 @@ mod tests {
 
     #[test]
     fn the_declaration_is_sound_and_a_lifetime_must_be_given() {
-        assert!(SETTINGS.problems().is_empty(), "{:?}", SETTINGS.problems());
-        let given = [
-            ("source".to_string(), Given::Text(TECHNOLOGY.to_string())),
-            ("names".to_string(), Given::Text(HOST.to_string())),
-        ];
-        let refused = provision::read("node", &given, &[SETTINGS]).expect_err("no lifetime");
+        SETTINGS.assert_sound();
+        let written = [given("source", TECHNOLOGY), given("names", HOST)];
+        let refused = provision::read("node", &written, &[SETTINGS]).expect_err("no lifetime");
         assert!(refused.to_string().contains("\"lifetime\""), "{refused}");
     }
 
     #[test]
     fn a_self_signed_node_certificate_is_its_own_anchor_on_mutual_tls() {
-        let given = [
-            ("source".to_string(), Given::Text(TECHNOLOGY.to_string())),
-            ("names".to_string(), Given::Text(HOST.to_string())),
-            ("lifetime".to_string(), Given::Text("24h".to_string())),
+        let written = [
+            given("source", TECHNOLOGY),
+            given("names", HOST),
+            given("lifetime", "24h"),
         ];
-        let read = provision::read("node", &given, &[SETTINGS]).expect("read");
+        let read = provision::read("node", &written, &[SETTINGS]).expect("read");
         let source = SelfSigned::configured(&read.settings);
         let names = vec![HOST.to_string()];
         let order = Order {
