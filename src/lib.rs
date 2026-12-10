@@ -14,7 +14,6 @@ use std::time::Duration;
 use codec::pem;
 use provision::{Draft, KeyPair, NAMES, Order, Provisioned, Result, Source, Usage};
 use xcore::settings::{Applies, Kind, Presence, Read, Setting, Settings};
-use zeroize::Zeroizing;
 
 /// The technology's module name.
 pub const TECHNOLOGY: &str = "xmip-core-provision-self-signed";
@@ -57,25 +56,21 @@ impl Source for SelfSigned {
     }
 
     fn obtain(&self, order: &Order<'_>) -> Result<Provisioned> {
-        let subject = order.names.first().map_or("", String::as_str);
+        let subject = order.names.first().map_or_default(String::as_str);
         let key = KeyPair::generate()?;
         let now = provision::now();
-        let lifetime = i64::try_from(self.lifetime.as_secs()).unwrap_or(i64::MAX / 2);
         let der = Draft {
             subject,
             names: order.names,
             public_key_info: &key.public_key_info(),
             not_before: now,
-            not_after: now + lifetime,
+            not_after: now.saturating_add(provision::lifetime_seconds(self.lifetime)),
             usage: Usage::Leaf(order.purpose),
         }
         .sign(subject, &key)?;
         let certificate = pem::encode("CERTIFICATE", &der);
-        Provisioned::new(
-            certificate.clone(),
-            Zeroizing::new(key.pem().to_string()),
-            Some(certificate),
-        )
+        // The chain and the anchor are one certificate, and each is kept.
+        Provisioned::new(certificate.clone(), key.pem(), Some(certificate))
     }
 }
 
@@ -95,7 +90,8 @@ mod tests {
     fn the_declaration_is_sound_and_a_lifetime_must_be_given() {
         SETTINGS.assert_sound();
         let written = [given("source", TECHNOLOGY), given("names", HOST)];
-        let refused = provision::read("node", &written, &[SETTINGS]).expect_err("no lifetime");
+        let refused = provision::read("node", &written, &[SETTINGS])
+            .expect_err("settings without a lifetime should be refused");
         assert!(refused.to_string().contains("\"lifetime\""), "{refused}");
     }
 
@@ -106,7 +102,8 @@ mod tests {
             given("names", HOST),
             given("lifetime", "24h"),
         ];
-        let read = provision::read("node", &written, &[SETTINGS]).expect("read");
+        let read =
+            provision::read("node", &written, &[SETTINGS]).expect("the settings should read");
         let source = SelfSigned::configured(&read.settings);
         let names = vec![HOST.to_string()];
         let order = Order {
@@ -114,7 +111,7 @@ mod tests {
             names: &names,
             keep: std::path::Path::new("."),
         };
-        let held = source.obtain(&order).expect("signed");
+        let held = source.obtain(&order).expect("the certificate should sign");
         assert_eq!(held.renew_at() - held.not_before, 16 * 3600);
 
         let identity = tls::Identity::from_pem(
@@ -122,25 +119,39 @@ mod tests {
             held.key.as_bytes(),
             held.anchors.as_deref().unwrap_or_default().as_bytes(),
         )
-        .expect("an identity");
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listens");
-        let address = listener.local_addr().expect("address");
-        let config = Arc::new(identity.server().expect("server"));
+        .expect("the identity should form");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port should bind");
+        let address = listener.local_addr().expect("the address should read");
+        let config = Arc::new(
+            identity
+                .server()
+                .expect("the server configuration should form"),
+        );
         let accepting = std::thread::spawn(move || {
-            let (tcp, _) = listener.accept().expect("accepted");
-            let mut stream = tls::server(tcp, config).expect("tls");
+            let (tcp, _) = listener.accept().expect("a connection should be accepted");
+            let mut stream = tls::server(tcp, config).expect("TLS should complete");
             let mut asked = [0; 2];
-            stream.read_exact(&mut asked).expect("read");
-            stream.write_all(&asked).expect("echoed");
-            stream.flush().expect("flushed");
+            stream
+                .read_exact(&mut asked)
+                .expect("the question should read");
+            stream.write_all(&asked).expect("the echo should write");
+            stream.flush().expect("the echo should flush");
         });
-        let config = Arc::new(identity.client().expect("client"));
-        let tcp = std::net::TcpStream::connect(address).expect("connects");
-        let mut stream = tls::client_with(HOST, tcp, config).expect("tls");
-        stream.write_all(b"ok").expect("written");
+        let config = Arc::new(
+            identity
+                .client()
+                .expect("the client configuration should form"),
+        );
+        let tcp = std::net::TcpStream::connect(address).expect("the connection should open");
+        let mut stream = tls::client_with(HOST, tcp, config).expect("TLS should complete");
+        stream.write_all(b"ok").expect("the question should write");
         let mut echoed = [0; 2];
-        stream.read_exact(&mut echoed).expect("read");
+        stream
+            .read_exact(&mut echoed)
+            .expect("the echo should read");
         assert_eq!(&echoed, b"ok");
-        accepting.join().expect("joined");
+        accepting
+            .join()
+            .expect("the accepting thread should not panic");
     }
 }
